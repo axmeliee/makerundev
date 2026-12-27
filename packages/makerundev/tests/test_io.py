@@ -1,9 +1,11 @@
 import datetime as dt
 import gzip
+import random
 import zipfile
 from pathlib import Path
 
 import makerundev.io
+import polars as pl
 import pytest
 from fit_tool.profile.profile_type import Sport as FitSport
 from fit_tool.profile.profile_type import (
@@ -16,6 +18,7 @@ from fit_tool.profile.profile_type import (
     WorkoutStepTarget as Target,
 )
 from fitdecode import profile
+from fitdecode.utils import compute_crc
 from makerundev import ActivityFileError, Lap, Sport, load
 from makerundev.io import unzip
 from makerundev.model import LapIntensity, LapTrigger
@@ -361,6 +364,25 @@ def test_unreadable_input_raises_activity_file_error(steady_run_fit):
         load(steady_run_fit[: len(steady_run_fit) // 2])
     with pytest.raises(ActivityFileError):
         load(b"<?xml version='1.0'?><gpx><trk><trkseg></trkseg></trk></gpx>")
+
+
+@pytest.mark.filterwarnings("ignore:invalid field size")
+def test_a_damaged_fit_file_is_read_or_refused_but_never_breaks_the_reader(make_fit):
+    rows = [{"t": float(i), "distance": i * 3.0, "hr": 140, "cadence": 85} for i in range(30)]
+    original = make_fit(rows, laps=[{"t": 0.0, "elapsed": 29.0, "distance": 87.0}])
+    rng = random.Random(1)
+    causes = set()
+    for _ in range(400):
+        damaged = bytearray(original)
+        for _ in range(rng.choice((1, 2, 4))):
+            damaged[rng.randrange(original[0], len(original) - 2)] = rng.randrange(256)
+        damaged[-2:] = compute_crc(bytes(damaged[:-2])).to_bytes(2, "little")
+        try:
+            load(bytes(damaged))
+        except ActivityFileError as error:
+            causes.add(type(error.__cause__))
+
+    assert {TypeError, pl.exceptions.ComputeError} <= causes
 
 
 def test_single_activity_zip_is_read_as_the_file_inside(steady_run_fit, make_zip, tmp_path):
