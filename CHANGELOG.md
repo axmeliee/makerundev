@@ -21,6 +21,7 @@ A change to a metric definition is always listed, with how results shift for exi
 
 ### Fixed
 
+- `makerundev summary` shows pool swim pace per 100 m, using the active lengths just as the app does.
 - When you clear an activity search with no matches, the list shows loading rows until your activities arrive. Import and account setup links no longer flash during that wait.
 - The activity list stays inside its pane. A long file name, or a window between 900 and 1,250 px wide, used to make the list scroll sideways and push the distances out of view.
 - Every page names itself in the browser tab, history and bookmarks, such as "Training load - makerundev". Only an activity's page did before, so a screen reader announced the same title on every other page.
