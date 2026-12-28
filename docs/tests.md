@@ -9,10 +9,10 @@ Strava and Garmin tests run against the fakes in `apps/server/tests`, never the 
 In `packages/makerundev/tests`.
 
 - `test_analysis.py` - the activity analysis, and when each of its numbers is absent
-- `test_anonymize.py` - an anonymized FIT, GPX or TCX copy moves every position and keeps every other byte, which FIT files are refused, and what a FIT copy is said to still hold
+- `test_anonymize.py` - an anonymized FIT, GPX or TCX copy moves every position and keeps every other byte, which FIT files are refused, and what a copy is said to still hold, coordinates in text and extra fields included
 - `test_cli.py` - the CLI commands
 - `test_format.py` - every figure reads as the table in `glossary/precision.md` says, from the cases in `format_cases.json`, and the table and the cases name the same metrics and units
-- `test_io.py` - parsing
+- `test_io.py` - parsing, and that a damaged FIT file is read or refused with `ActivityFileError`
 - `test_metrics.py` - the metric definitions
 - `test_strava.py` - the mapping of Strava streams and laps onto an activity
 
@@ -45,8 +45,8 @@ In `apps/server/tests`.
 - `test_studio.py` - a Studio post's recorded and listed distances kept apart, work laps compared only when equal, calendar recaps, two consecutive blocks, and personal bests against earlier eligible runs
 - `test_swim.py` - pool lengths, gaps in distance, open water and start-up recovery of older swims
 - `test_trends.py` - activity trends from stored figures with local date filters, missing readings and the rolling average
-- `test_upload.py` - the import-to-detail path (laps, route, grade-adjusted pace, power and running dynamics through `/api/activities/{id}`, and a ride's speed and 5 km splits), the JSON import's per-file results, and stored facts: sensor summaries served as stored, caught up at start-up on old data, never written by a read, a row behind the parser version re-read from its original with the owner's fields kept, and an original that no longer parses keeping its stream
-- `test_web.py` - the built web app answers every path the server does not own, redirects a trailing slash, and says how to build it when missing
+- `test_upload.py` - the import-to-detail path (laps, route, grade-adjusted pace, power and running dynamics through `/api/activities/{id}`, and a ride's speed and 5 km splits), the JSON import's per-file results with a damaged file failing alone, and stored facts: sensor summaries served as stored, caught up at start-up on old data, never written by a read, a row behind the parser version re-read from its original with the owner's fields kept, and an original that no longer parses keeping its stream
+- `test_web.py` - the built web app answers every path the server does not own, redirects a trailing slash, and says how to build it when missing. The API docs paths return 404 and `/openapi.json` serves the schema
 
 ## Web app, unit and component
 

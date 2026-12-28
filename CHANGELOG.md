@@ -16,12 +16,15 @@ A change to a metric definition is always listed, with how results shift for exi
 
 ### Changed
 
+- **Breaking:** `/docs`, `/redoc` and `/docs/oauth2-redirect` now return 404. The API docs pages loaded files from other hosts. Use `GET /openapi.json` for the schema.
 - Activity charts draw a steady reading as steady. Heart rate, elevation, cadence, power, running dynamics, respiration rate, temperature and the Stryd readings now keep a minimum range on the value axis, as pace and speed already did. A cadence that moves between 174 and 176 steps/min no longer fills the plot.
 - Time in zones, the split bars beside the activity list and the distance bars under Recent runs match the bars in the activity table: one height, one shape and your accent colour.
+- A heart rate of 0 counts as no reading. Some straps write 0 when they lose contact, which pulled down average heart rate, added time in or below zone 1, and skewed aerobic decoupling. `makerundev summary --long` stopped with an error when the whole first half was 0. Decoupling now splits the moving time in half before it leaves out missing readings, as the glossary defines it, so it shifts for runs with heart rate gaps and shows `-` when either half has no reading. Charts show those stretches as gaps. Existing activities are worked out again the first time the app starts: average heart rate rises for affected ones, TRIMP stays the same, and an activity with only zeros now has no heart rate or TRIMP.
 
 ### Fixed
 
 - `makerundev summary` shows pool swim pace per 100 m, using the active lengths just as the app does.
+- Settings no longer offers `localtime` or `Factory` as timezones, which browsers refuse when formatting dates. A saved setting holding either now loads as UTC, so pick your timezone again in Settings.
 - When you clear an activity search with no matches, the list shows loading rows until your activities arrive. Import and account setup links no longer flash during that wait.
 - The activity list stays inside its pane. A long file name, or a window between 900 and 1,250 px wide, used to make the list scroll sideways and push the distances out of view.
 - Every page names itself in the browser tab, history and bookmarks, such as "Training load - makerundev". Only an activity's page did before, so a screen reader announced the same title on every other page.
@@ -30,6 +33,8 @@ A change to a metric definition is always listed, with how results shift for exi
 - Changing page in the activity list beside the preview starts at the top of the new page. It used to open partway down, and screen readers announced Previous as the current page.
 - Saving Settings shows the result beside Save, and a refused value moves you to its field. Both messages used to appear at the top of the form, out of view.
 - Clicking on a chart's line, grid or labels selects the chart, so the arrow keys step through its readings. Only a click on empty space did before.
+- `makerundev anonymize` warns when a GPX or TCX copy still holds coordinates near the recording in a comment, free text or an extra field, and when it holds keywords. It moves only the positions it recognises and used to say nothing about the rest. `anonymize()` reports them as `Identifying.COORDINATES` and `Identifying.NAMES`.
+- A damaged FIT file is reported as unreadable, with its name, and the rest of the import carries on. Some used to stop the whole import with a server error, end a Garmin sync, or print a traceback in the command line. `load()` now raises `ActivityFileError` for them.
 
 ## [0.11.0] - 2026-12-26
 

@@ -1,14 +1,19 @@
+import contextlib
 import datetime as dt
 import io
 import re
+import struct
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
 import fitdecode
+import polars as pl
 
 from makerundev.errors import ActivityFileError
 from makerundev.io.fit_stryd import APPLICATION_ID, read_stryd
 from makerundev.io.fit_swim import LengthMessage, pool_swim
+from makerundev.io.fit_values import count, moment, number, text, within_range
 from makerundev.io.fit_workout import intensity, read_workout
 from makerundev.model import Activity, DeviceFigures, Lap, LapTrigger, Pause, Sensor, Sport
 
@@ -88,10 +93,39 @@ GARMIN_ACRONYMS = {
     "nfc",
     "id",
 }
+# What fitdecode and the stream raise when a value has the wrong type, size or range. The
+# OSError is a timestamp out of range, since the data is already in memory.
+_DAMAGED = (
+    AssertionError,
+    IndexError,
+    KeyError,
+    OSError,
+    OverflowError,
+    TypeError,
+    ValueError,
+    pl.exceptions.PanicException,
+    pl.exceptions.PolarsError,
+    struct.error,
+)
 MODEL_WORD = re.compile(r"([a-z]*)(\d+)([a-z]*)")
 CAMEL_CASE = re.compile(r"(?<=[a-z])(?=[A-Z])")
 
 
+@contextlib.contextmanager
+def refuse_damaged_fit() -> Iterator[None]:
+    try:
+        yield
+    except ActivityFileError:
+        raise
+    except fitdecode.FitError as error:
+        raise ActivityFileError(f"unreadable FIT file: {error}") from error
+    except _DAMAGED as error:
+        raise ActivityFileError(
+            f"unreadable FIT file: damaged data ({type(error).__name__})"
+        ) from error
+
+
+@refuse_damaged_fit()
 def read_fit(data: bytes) -> Activity:
     rows: list[dict[str, Any]] = []
     sport = Sport.OTHER
@@ -109,78 +143,76 @@ def read_fit(data: bytes) -> Activity:
     open_water = False
     session_seen = False
     stryd: set[int] = set()
-    try:
-        with fitdecode.FitReader(io.BytesIO(data), check_crc=fitdecode.CrcCheck.ENABLED) as reader:
-            for frame in reader:
-                if not isinstance(frame, fitdecode.FitDataMessage):
+    with fitdecode.FitReader(io.BytesIO(data), check_crc=fitdecode.CrcCheck.ENABLED) as reader:
+        for frame in reader:
+            if not isinstance(frame, fitdecode.FitDataMessage):
+                continue
+            if frame.name == "record":
+                row = _record(frame)
+                if stryd:
+                    read_stryd(frame, stryd, row)
+                rows.append(row)
+            elif frame.name == "developer_data_id":
+                developer = _value(frame, "developer_data_index")
+                if isinstance(developer, int):
+                    if _value(frame, "application_id") == APPLICATION_ID:
+                        stryd.add(developer)
+                    else:
+                        stryd.discard(developer)
+            elif frame.name == "event" and _value(frame, "event") == "timer":
+                when = _value(frame, "timestamp")
+                event = _value(frame, "event_type")
+                if not isinstance(when, dt.datetime):
                     continue
-                if frame.name == "record":
-                    row = _record(frame)
-                    if stryd:
-                        read_stryd(frame, stryd, row)
-                    rows.append(row)
-                elif frame.name == "developer_data_id":
-                    developer = _value(frame, "developer_data_index")
-                    if isinstance(developer, int):
-                        if _value(frame, "application_id") == APPLICATION_ID:
-                            stryd.add(developer)
-                        else:
-                            stryd.discard(developer)
-                elif frame.name == "event" and _value(frame, "event") == "timer":
-                    when = _value(frame, "timestamp")
-                    event = _value(frame, "event_type")
-                    if not isinstance(when, dt.datetime):
-                        continue
-                    if event in {"stop", "stop_all", "stop_disable", "stop_disable_all"}:
-                        stopped = stopped or when
-                    elif event == "start" and stopped is not None:
-                        if when > stopped:
-                            pauses.append(Pause(stopped, when))
-                        stopped = None
-                elif frame.name == "workout":
-                    workout_name = _value(frame, "wkt_name")
-                elif frame.name == "workout_step":
-                    steps.append(frame)
-                elif frame.name == "length" and _value(frame, "length_type") in {"active", "idle"}:
-                    rest = _value(frame, "length_type") == "idle"
-                    stroke = _value(frame, "swim_stroke")
-                    lengths.append(
-                        LengthMessage(
-                            start=_value(frame, "start_time"),
-                            end=_value(frame, "timestamp"),
-                            rest=rest,
-                            stroke=stroke if isinstance(stroke, str) else None,
-                            strokes=_value(frame, "total_strokes"),
-                            seconds=_value(frame, "total_timer_time"),
-                            elapsed=_value(frame, "total_elapsed_time"),
-                        )
+                if event in {"stop", "stop_all", "stop_disable", "stop_disable_all"}:
+                    stopped = stopped or when
+                elif event == "start" and stopped is not None:
+                    if when > stopped:
+                        pauses.append(Pause(stopped, when))
+                    stopped = None
+            elif frame.name == "workout":
+                workout_name = text(_value(frame, "wkt_name"))
+            elif frame.name == "workout_step":
+                steps.append(frame)
+            elif frame.name == "length" and _value(frame, "length_type") in {"active", "idle"}:
+                rest = _value(frame, "length_type") == "idle"
+                lengths.append(
+                    LengthMessage(
+                        start=moment(_value(frame, "start_time")),
+                        end=moment(_value(frame, "timestamp")),
+                        rest=rest,
+                        stroke=text(_value(frame, "swim_stroke")),
+                        strokes=count(_value(frame, "total_strokes")),
+                        seconds=number(_value(frame, "total_timer_time")),
+                        elapsed=number(_value(frame, "total_elapsed_time")),
                     )
-                elif frame.name == "lap":
-                    lap = _lap(frame)
-                    if lap is not None:
-                        laps.append(lap)
-                elif frame.name == "session" and not session_seen:
-                    session_seen = True
-                    pool_length = _value(frame, "pool_length")
-                    open_water = _value(frame, "sub_sport") == "open_water"
-                    figures = DeviceFigures(
-                        aerobic_training_effect=_value(frame, "total_training_effect"),
-                        anaerobic_training_effect=_value(frame, "total_anaerobic_training_effect"),
-                        exercise_load=_value(frame, "training_load_peak"),
-                        calories_kcal=_value(frame, "total_calories"),
-                    )
-                    sport = _sport(_value(frame, "sport"), _value(frame, "sub_sport"))
-                    start_time = _value(frame, "start_time")
-                elif frame.name == "device_info":
-                    index = _value(frame, "device_index")
-                    if isinstance(index, int) and index > 0:
-                        sensors.setdefault(index, _DeviceInfo()).update(frame)
-                elif frame.name == "file_id" and device is None:
-                    creator = _DeviceInfo()
-                    creator.update(frame)
-                    device = creator.name
-    except fitdecode.FitError as error:
-        raise ActivityFileError(f"unreadable FIT file: {error}") from error
+                )
+            elif frame.name == "lap":
+                lap = _lap(frame)
+                if lap is not None:
+                    laps.append(lap)
+            elif frame.name == "session" and not session_seen:
+                session_seen = True
+                pool_length = number(_value(frame, "pool_length"))
+                open_water = _value(frame, "sub_sport") == "open_water"
+                figures = DeviceFigures(
+                    aerobic_training_effect=number(_value(frame, "total_training_effect")),
+                    anaerobic_training_effect=number(
+                        _value(frame, "total_anaerobic_training_effect")
+                    ),
+                    exercise_load=number(_value(frame, "training_load_peak")),
+                    calories_kcal=count(_value(frame, "total_calories")),
+                )
+                sport = _sport(_value(frame, "sport"), _value(frame, "sub_sport"))
+                start_time = moment(_value(frame, "start_time"))
+            elif frame.name == "device_info":
+                index = _value(frame, "device_index")
+                if isinstance(index, int) and index > 0:
+                    sensors.setdefault(index, _DeviceInfo()).update(frame)
+            elif frame.name == "file_id" and device is None:
+                creator = _DeviceInfo()
+                creator.update(frame)
+                device = creator.name
     if stopped is not None:
         end = max(
             (row["timestamp"] for row in rows if isinstance(row["timestamp"], dt.datetime)),
@@ -235,8 +267,8 @@ def _lap(frame: Any) -> Lap | None:
     start_time = _value(frame, "start_time")
     if not isinstance(start_time, dt.datetime):
         return None
-    elapsed = _value(frame, "total_elapsed_time")
-    distance = _value(frame, "total_distance")
+    elapsed = number(_value(frame, "total_elapsed_time"))
+    distance = number(_value(frame, "total_distance"))
     return Lap(
         trigger=_trigger(_value(frame, "lap_trigger")),
         intensity=intensity(_value(frame, "intensity")),
@@ -261,8 +293,7 @@ def _record(frame: Any) -> dict[str, Any]:
     if cadence is not None and fractional is not None:
         cadence += fractional
     step_length = _value(frame, "step_length")
-    return {
-        "timestamp": _value(frame, "timestamp"),
+    readings = {
         "latitude": lat * SEMICIRCLE_TO_DEGREES if lat is not None else None,
         "longitude": lon * SEMICIRCLE_TO_DEGREES if lon is not None else None,
         "distance": _value(frame, "distance"),
@@ -278,6 +309,10 @@ def _record(frame: Any) -> dict[str, Any]:
         "vertical_ratio": _value(frame, "vertical_ratio"),
         "ground_contact_balance": _value(frame, "stance_time_balance"),
         "respiration_rate": _respiration_rate(frame),
+    }
+    return {
+        "timestamp": _value(frame, "timestamp"),
+        **{name: within_range(value) for name, value in readings.items()},
     }
 
 

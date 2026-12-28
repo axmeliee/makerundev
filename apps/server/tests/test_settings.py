@@ -4,8 +4,8 @@ from contextlib import contextmanager
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from makerundev_server import create_app, settings_api
-from makerundev_server.db import ActivityRow, connect
+from makerundev_server import create_app, settings, settings_api
+from makerundev_server.db import ActivityRow, AthleteSettingsRow, connect
 from makerundev_server.store import Store
 from settings_payload import SETTINGS
 from sqlalchemy import select
@@ -111,6 +111,45 @@ def test_invalid_settings_are_refused_field_by_field_and_not_saved(tmp_path, cha
     assert response.status_code == 422
     assert response.json() == {"detail": errors}
     assert client.get("/api/settings").json()["settings"] is None
+
+
+def test_localtime_and_factory_are_neither_offered_nor_accepted(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        settings.zoneinfo,
+        "available_timezones",
+        lambda: {"UTC", "Europe/Copenhagen", "localtime", "Factory"},
+    )
+    settings.timezones.cache_clear()
+    try:
+        client = TestClient(create_app(data_dir=tmp_path))
+
+        offered = client.get("/api/settings").json()["timezones"]
+
+        assert {"Europe/Copenhagen", "UTC"} <= set(offered)
+        assert "localtime" not in offered
+        assert "Factory" not in offered
+        for name in ("localtime", "Factory"):
+            response = client.put("/api/settings", json=SETTINGS | {"timezone": name})
+            assert response.status_code == 422
+            assert response.json() == {"detail": [refused("timezone", TIMEZONE)]}
+        assert client.get("/api/settings").json()["settings"] is None
+    finally:
+        settings.timezones.cache_clear()
+
+
+@pytest.mark.parametrize("name", ["localtime", "Factory"])
+def test_a_saved_localtime_or_factory_setting_loads_as_utc(tmp_path, name):
+    client = TestClient(create_app(data_dir=tmp_path))
+    save(client)
+    with Session(connect(tmp_path)) as session:
+        row = session.get(AthleteSettingsRow, 1)
+        assert row is not None
+        row.timezone = name
+        session.commit()
+
+    reread = TestClient(create_app(data_dir=tmp_path)).get("/api/settings").json()
+
+    assert reread["settings"]["timezone"] == "UTC"
 
 
 def test_a_zone_list_of_the_wrong_length_is_refused(tmp_path):

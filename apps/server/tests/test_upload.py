@@ -10,6 +10,7 @@ import polars as pl
 import pytest
 from fastapi.testclient import TestClient
 from fit_tool.profile.profile_type import Sport
+from fitdecode.utils import compute_crc
 from makerundev.model import STREAM_SCHEMA
 from makerundev_server import create_app
 from makerundev_server.db import connect
@@ -108,6 +109,29 @@ def detail(client: TestClient, activity_id: int) -> dict[str, Any]:
     assert response.status_code == 200
     body: dict[str, Any] = response.json()
     return body
+
+
+def test_a_damaged_fit_file_fails_alone_in_an_import(tmp_path, steady_run_fit, make_fit):
+    client = TestClient(create_app(data_dir=tmp_path))
+    heart_rate, heart_rate_as_a_list = b"\x03\x01\x02", b"\x03\x01\x40"
+    damaged = steady_run_fit[:-2].replace(heart_rate, heart_rate_as_a_list, 1)
+    damaged += compute_crc(damaged).to_bytes(2, "little")
+    later = make_fit([{"t": float(i), "distance": i * 4.0} for i in range(3600, 3700)])
+
+    response = client.post(
+        "/api/activities",
+        files=[
+            ("files", ("morning.fit", steady_run_fit)),
+            ("files", ("damaged.fit", damaged)),
+            ("files", ("evening.fit", later)),
+        ],
+    )
+
+    assert response.status_code == 200
+    results = response.json()["results"]
+    assert [result["status"] for result in results] == ["imported", "failed", "imported"]
+    assert results[1]["error"] == "unreadable FIT file: damaged data (ComputeError)"
+    assert client.get("/api/activities").json()["total"] == 2
 
 
 def test_uploaded_activity_keeps_its_laps_with_their_pace(tmp_path, make_fit):

@@ -11,22 +11,13 @@ from fitdecode.utils import compute_crc
 
 from makerundev.errors import ActivityFileError
 from makerundev.io.anonymize import Anonymized, Identifying, Point, rotate_far
-from makerundev.io.fit import SEMICIRCLE_TO_DEGREES
+from makerundev.io.fit import SEMICIRCLE_TO_DEGREES, refuse_damaged_fit
 
 _INVALID = 0x7FFFFFFF
 _COORDINATE_BYTES = 4
 _CRC_BYTES = 2
 _BOX_CORNERS = ("nec", "swc")
 _DEVICE_CLOCK_FIELDS = {"time_zone_offset", "time_offset", "utc_offset"}
-_UNREADABLE = (
-    fitdecode.FitError,
-    struct.error,
-    AssertionError,
-    IndexError,
-    KeyError,
-    TypeError,
-    ValueError,
-)
 
 
 @dataclass(frozen=True)
@@ -115,16 +106,16 @@ def _scan(data: bytes) -> _Scan:
 
 
 def _frames(data: bytes, *, keep_raw_chunks: bool) -> Iterator[Any]:
-    try:
-        with fitdecode.FitReader(
+    with (
+        refuse_damaged_fit(),
+        fitdecode.FitReader(
             io.BytesIO(data),
             check_crc=fitdecode.CrcCheck.READONLY,
             error_handling=fitdecode.ErrorHandling.IGNORE,
             keep_raw_chunks=keep_raw_chunks,
-        ) as reader:
-            yield from reader
-    except _UNREADABLE as error:
-        raise ActivityFileError(f"unreadable FIT file: {error!r}") from error
+        ) as reader,
+    ):
+        yield from reader
 
 
 def _scan_message(frame: Any, scan: _Scan) -> None:
