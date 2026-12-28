@@ -34,11 +34,13 @@ MAX_HR: Location = ("max_heart_rate_bpm",)
 RESTING_HR: Location = ("resting_heart_rate_bpm",)
 BODY_MASS: Location = ("body_mass_kg",)
 TIMEZONE: Location = ("timezone",)
+# zoneinfo can list these, but browsers refuse both as Intl time zones.
+NOT_TIMEZONES = frozenset({"localtime", "Factory"})
 
 
 @functools.cache
 def timezones() -> frozenset[str]:
-    return frozenset(zoneinfo.available_timezones())
+    return frozenset(zoneinfo.available_timezones()) - NOT_TIMEZONES
 
 
 def default_timezone() -> str:
@@ -60,6 +62,11 @@ class AthleteSettings:
     body_mass_kg: float | None = None
     threshold_hr: int | None = None
     zone_floors_bpm: tuple[int | None, ...] | None = None
+
+    def __post_init__(self) -> None:
+        # A setting saved before these were refused still loads, as UTC.
+        if self.timezone in NOT_TIMEZONES:
+            object.__setattr__(self, "timezone", "UTC")
 
     @property
     def coefficients(self) -> tuple[float, float]:
